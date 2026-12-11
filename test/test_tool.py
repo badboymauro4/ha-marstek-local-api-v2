@@ -734,8 +734,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _force_utf8_output() -> None:
+    """Avoid UnicodeEncodeError when printing emoji on Windows (cp1252 consoles)."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main() -> None:
     """Parse CLI arguments and execute the requested command."""
+    _force_utf8_output()
     parser = build_parser()
     args = parser.parse_args()
     command = args.command or "discover"

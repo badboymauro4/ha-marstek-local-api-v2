@@ -1,7 +1,6 @@
 """Service helpers for the Marstek Local API integration."""
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import time
 
@@ -26,6 +25,7 @@ from .const import (
     WEEKDAY_MAP,
 )
 from .coordinator import MarstekDataUpdateCoordinator, MarstekMultiDeviceCoordinator
+from .schedule import async_apply_manual_schedule, get_schedule_store
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -279,6 +279,11 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             device_id,
         )
         target_label = device_identifier or device_id
+        store_mac = device_identifier or device_coordinator.device_mac
+        if not store_mac:
+            raise HomeAssistantError(
+                f"Could not determine device MAC for device {device_id}"
+            )
 
         # Build manual_cfg
         manual_cfg = {
@@ -290,34 +295,31 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             "enable": 1 if enabled else 0,
         }
 
-        config = {
-            "mode": MODE_MANUAL,
-            "manual_cfg": manual_cfg,
-        }
+        # Merge the slot into the locally stored schedule and replay the full
+        # schedule, so the device and the mirror never drift apart.
+        schedule = await get_schedule_store(hass).async_update(store_mac, [manual_cfg])
 
-        # Set mode via API
         try:
-            success = await device_coordinator.api.set_es_mode(config)
-            if success:
-                _LOGGER.info(
-                    "Successfully set manual schedule %d for %s",
-                    time_num,
-                    target_label,
-                )
-                _apply_local_mode_state(
-                    device_coordinator,
-                    aggregate_coordinator,
-                    device_identifier,
-                    MODE_MANUAL,
-                    {"manual_cfg": manual_cfg},
-                )
-                hass.async_create_task(
-                    _refresh_after_write(device_coordinator, aggregate_coordinator)
-                )
-            else:
+            failed_slots = await async_apply_manual_schedule(device_coordinator.api, schedule)
+            if failed_slots:
                 raise HomeAssistantError(
-                    f"Device rejected schedule configuration for slot {time_num}"
+                    f"Device rejected schedule configuration for slot(s) {failed_slots}"
                 )
+            _LOGGER.info(
+                "Successfully set manual schedule %d for %s",
+                time_num,
+                target_label,
+            )
+            _apply_local_mode_state(
+                device_coordinator,
+                aggregate_coordinator,
+                device_identifier,
+                MODE_MANUAL,
+                {"manual_cfg": [dict(slot) for slot in schedule]},
+            )
+            hass.async_create_task(
+                _refresh_after_write(device_coordinator, aggregate_coordinator)
+            )
         except Exception as err:
             _LOGGER.error("Error setting manual schedule: %s", err)
             raise HomeAssistantError(f"Failed to set manual schedule: {err}") from err
@@ -332,58 +334,50 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             device_id,
         )
         target_label = device_identifier or device_id
+        store_mac = device_identifier or device_coordinator.device_mac
+        if not store_mac:
+            raise HomeAssistantError(
+                f"Could not determine device MAC for device {device_id}"
+            )
 
         _LOGGER.info("Setting %d manual schedules for %s", len(schedules), target_label)
 
-        failed_slots = []
-        any_success = False
-
-        # Set each schedule sequentially
+        new_slots = []
         for schedule in schedules:
-            time_num = schedule["time_num"]
             start_time: time = schedule["start_time"]
             end_time: time = schedule["end_time"]
-            days = schedule["days"]
-            power = schedule["power"]
-            enabled = schedule["enabled"]
+            new_slots.append(
+                {
+                    "time_num": schedule["time_num"],
+                    "start_time": start_time.strftime("%H:%M"),
+                    "end_time": end_time.strftime("%H:%M"),
+                    "week_set": _days_to_week_set(schedule["days"]),
+                    "power": schedule["power"],
+                    "enable": 1 if schedule["enabled"] else 0,
+                }
+            )
 
-            manual_cfg = {
-                "time_num": time_num,
-                "start_time": start_time.strftime("%H:%M"),
-                "end_time": end_time.strftime("%H:%M"),
-                "week_set": _days_to_week_set(days),
-                "power": power,
-                "enable": 1 if enabled else 0,
-            }
+        # Merge all slots into the locally stored schedule and replay the full
+        # schedule, so the device and the mirror never drift apart.
+        stored_schedule = await get_schedule_store(hass).async_update(store_mac, new_slots)
 
-            config = {
-                "mode": MODE_MANUAL,
-                "manual_cfg": manual_cfg,
-            }
+        try:
+            failed_slots = await async_apply_manual_schedule(
+                device_coordinator.api, stored_schedule
+            )
+        except Exception as err:
+            _LOGGER.error("Error setting manual schedules: %s", err)
+            raise HomeAssistantError(f"Failed to set manual schedules: {err}") from err
 
-            try:
-                success = await device_coordinator.api.set_es_mode(config)
-                if success:
-                    _LOGGER.debug("Successfully set schedule slot %d", time_num)
-                    any_success = True
-                else:
-                    _LOGGER.warning("Device rejected schedule slot %d", time_num)
-                    failed_slots.append(time_num)
-            except Exception as err:
-                _LOGGER.error("Error setting schedule slot %d: %s", time_num, err)
-                failed_slots.append(time_num)
-
-            # Small delay between calls for reliability
-            await asyncio.sleep(0.5)
-
-        # Refresh coordinator after all schedules are set
-        if any_success:
+        if not failed_slots:
             _apply_local_mode_state(
                 device_coordinator,
                 aggregate_coordinator,
                 device_identifier,
                 MODE_MANUAL,
+                {"manual_cfg": [dict(slot) for slot in stored_schedule]},
             )
+
         hass.async_create_task(
             _refresh_after_write(device_coordinator, aggregate_coordinator)
         )
@@ -404,48 +398,44 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             device_id,
         )
         target_label = device_identifier or device_id
+        store_mac = device_identifier or device_coordinator.device_mac
+        if not store_mac:
+            raise HomeAssistantError(
+                f"Could not determine device MAC for device {device_id}"
+            )
 
         _LOGGER.info("Clearing all manual schedules for %s", target_label)
 
-        failed_slots = []
-        any_success = False
-
-        # Disable all 10 schedule slots
-        for i in range(MAX_SCHEDULE_SLOTS):
-            config = {
-                "mode": MODE_MANUAL,
-                "manual_cfg": {
-                    "time_num": i,
-                    "start_time": "00:00",
-                    "end_time": "00:00",
-                    "week_set": 0,  # No days
-                    "power": 0,
-                    "enable": 0,  # Disabled
-                },
+        cleared_slots = [
+            {
+                "time_num": i,
+                "start_time": "00:00",
+                "end_time": "00:00",
+                "week_set": 0,  # No days
+                "power": 0,
+                "enable": 0,  # Disabled
             }
+            for i in range(MAX_SCHEDULE_SLOTS)
+        ]
+        schedule = await get_schedule_store(hass).async_update(
+            store_mac, cleared_slots, replace=True
+        )
 
-            try:
-                success = await device_coordinator.api.set_es_mode(config)
-                if success:
-                    any_success = True
-                else:
-                    _LOGGER.warning("Device rejected clearing schedule slot %d", i)
-                    failed_slots.append(i)
-            except Exception as err:
-                _LOGGER.error("Error clearing schedule slot %d: %s", i, err)
-                failed_slots.append(i)
+        try:
+            failed_slots = await async_apply_manual_schedule(device_coordinator.api, schedule)
+        except Exception as err:
+            _LOGGER.error("Error clearing manual schedules: %s", err)
+            raise HomeAssistantError(f"Failed to clear manual schedules: {err}") from err
 
-            # Small delay between calls
-            await asyncio.sleep(0.3)
-
-        # Refresh coordinator
-        if any_success:
+        if not failed_slots:
             _apply_local_mode_state(
                 device_coordinator,
                 aggregate_coordinator,
                 device_identifier,
                 MODE_MANUAL,
+                {"manual_cfg": [dict(slot) for slot in schedule]},
             )
+
         hass.async_create_task(
             _refresh_after_write(device_coordinator, aggregate_coordinator)
         )

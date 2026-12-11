@@ -120,7 +120,11 @@ The integration provides three services for configuring manual mode schedules. M
 
 > Select the **battery device** for all schedule services. The integration targets the correct device coordinator automatically.
 
-> **Note:** The Marstek Local API does not support reading schedule configurations back from the device. Schedules are write-only, so the integration cannot display currently configured schedules.
+> **Note:** The Marstek Local API does not support reading schedule configurations back from the device. Schedules are write-only, so the integration cannot display currently configured schedules. The integration therefore keeps a **local mirror** of the last-known schedule (persisted in Home Assistant storage) and replays it automatically:
+>
+> - Activating Manual mode (via the Manual mode button) replays the stored schedule instead of overwriting it with defaults, preserving the schedules you configured.
+> - Every schedule service call updates the mirror. If you change schedules in the Marstek app afterwards, re-enter them once via the services so the mirror matches the device again.
+> - If no schedule is known yet, activating Manual mode is refused with a clear error instead of wiping the app-configured schedule.
 
 | Service | Description |
 | --- | --- |
@@ -275,7 +279,7 @@ Known issues:
 - Battery temperature may read 10× too high on older BMS versions.
 - API call timeouts (shown as warnings in the log).
 - Some API calls are not supported on older firmware — please ensure devices are updated before filing issues.
-- Manual mode requests must include a schedule: the API rejects `ES.SetMode` without `manual_cfg`, and because schedules are write-only the integration always sends a disabled placeholder in slot 9. Reapply your own slot 9 schedule after toggling Manual mode if needed.
+- Manual mode requests must include a schedule: the API rejects `ES.SetMode` without `manual_cfg`. Because schedules are write-only, the integration replays its locally stored schedule when switching to Manual mode; until a schedule has been set through the integration once, Manual mode activation is refused to avoid wiping the app-configured schedule.
 - Polling faster than 60s is not advised; devices have been reported to become unstable (e.g. losing CT003 connection).
  - Energy counters / capacity fields may be reported in Wh instead of kWh on certain firmware (values appear 1000× off).
  - `ES.GetStatus` can be unresponsive on some Venus E v3 firmwares (reported on v137 / v139).

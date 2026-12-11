@@ -294,6 +294,15 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
         # Default coordinator timeout (10s) is too short for staged polling + retries.
         self._timeout = COMMAND_TIMEOUT * COMMAND_MAX_ATTEMPTS + 5
 
+    @property
+    def device_mac(self) -> str | None:
+        """MAC address of the device this coordinator polls, if known."""
+        if self._device_mac:
+            return self._device_mac
+        if self._config_entry:
+            return self._config_entry.data.get("ble_mac") or self._config_entry.data.get("wifi_mac")
+        return None
+
     def _update_device_version(self, device_info: dict) -> None:
         """Update device firmware/hardware version and reinitialize compatibility matrix if changed.
 

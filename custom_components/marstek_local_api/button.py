@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
@@ -22,17 +23,9 @@ from .const import (
     RETRY_DELAY,
 )
 from .coordinator import MarstekDataUpdateCoordinator, MarstekMultiDeviceCoordinator
+from .schedule import async_apply_manual_schedule, get_schedule_store
 
 _LOGGER = logging.getLogger(__name__)
-
-DEFAULT_MANUAL_MODE_CFG: dict[str, int | str] = {
-    "time_num": 9,
-    "start_time": "00:00",
-    "end_time": "00:00",
-    "week_set": 0,
-    "power": 0,
-    "enable": 0,
-}
 
 
 def _mode_state_from_config(mode: str, config: dict) -> dict:
@@ -44,9 +37,68 @@ def _mode_state_from_config(mode: str, config: dict) -> dict:
     elif mode == MODE_AI and "ai_cfg" in config:
         state["ai_cfg"] = dict(config["ai_cfg"])
     elif mode == MODE_MANUAL and "manual_cfg" in config:
-        state["manual_cfg"] = dict(config["manual_cfg"])
+        manual_cfg = config["manual_cfg"]
+        if isinstance(manual_cfg, list):
+            state["manual_cfg"] = [dict(slot) for slot in manual_cfg]
+        else:
+            state["manual_cfg"] = dict(manual_cfg)
 
     return state
+
+
+async def _activate_manual_mode(
+    hass: HomeAssistant,
+    api: Any,
+    device_mac: str,
+    update_cached_mode,
+) -> None:
+    """Switch to Manual mode by replaying the locally stored schedule.
+
+    The device API cannot read schedules back (they are write-only), so we
+    replay the schedule last known to this integration. Without it, ES.SetMode
+    would require a manual_cfg anyway and the app-configured schedule would be
+    replaced by whatever we send.
+    """
+    schedule = await get_schedule_store(hass).async_get(device_mac)
+    if schedule is None:
+        raise HomeAssistantError(
+            f"No manual schedule known for device {device_mac}. The Marstek API "
+            "cannot read schedules from the battery, so switching to Manual mode "
+            "would overwrite the schedule configured in the Marstek app. Set the "
+            "schedule once with the marstek_local_api.set_manual_schedule (or "
+            "set_manual_schedules) service; it is then remembered and replayed "
+            "whenever Manual mode is activated."
+        )
+
+    last_failed: list[int] = []
+    for attempt in range(1, MAX_RETRIES + 1):
+        last_failed = await async_apply_manual_schedule(api, schedule)
+        if not last_failed:
+            update_cached_mode(
+                {
+                    "mode": MODE_MANUAL,
+                    "manual_cfg": [dict(slot) for slot in schedule],
+                }
+            )
+            _LOGGER.info(
+                "Successfully activated Manual mode for %s with stored schedule",
+                device_mac,
+            )
+            return
+
+        _LOGGER.warning(
+            "Device %s rejected schedule slots %s (attempt %d/%d)",
+            device_mac,
+            last_failed,
+            attempt,
+            MAX_RETRIES,
+        )
+        if attempt < MAX_RETRIES:
+            await asyncio.sleep(RETRY_DELAY)
+
+    raise HomeAssistantError(
+        f"Failed to apply manual schedule for device {device_mac}; rejected slots: {last_failed}"
+    )
 
 
 async def async_setup_entry(
@@ -113,6 +165,7 @@ class MarstekModeButton(CoordinatorEntity, ButtonEntity):
         self._mode = mode
         self._attr_has_entity_name = True
         device_mac = entry.data.get("ble_mac") or entry.data.get("wifi_mac")
+        self._device_mac = device_mac
         self._attr_unique_id = f"{device_mac}_{mode.lower()}_mode_button"
         self._attr_name = name
         self._attr_icon = icon
@@ -131,7 +184,11 @@ class MarstekModeButton(CoordinatorEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Handle the button press."""
-        config = self._build_mode_config()
+        if self._mode == MODE_MANUAL:
+            await self._async_press_manual_mode()
+            return
+
+        config = await self._async_build_mode_config()
 
         success = False
         last_error: str | None = None
@@ -190,7 +247,16 @@ class MarstekModeButton(CoordinatorEntity, ButtonEntity):
         except Exception as err:
             _LOGGER.warning("Failed to refresh data after mode change: %s", err)
 
-    def _build_mode_config(self) -> dict:
+    async def _async_press_manual_mode(self) -> None:
+        """Activate Manual mode by replaying the stored schedule."""
+        await _activate_manual_mode(
+            self.coordinator.hass,
+            self.coordinator.api,
+            self._device_mac,
+            self._update_cached_mode,
+        )
+
+    async def _async_build_mode_config(self) -> dict:
         """Build configuration for the selected mode."""
         if self._mode == MODE_AUTO:
             return {
@@ -201,11 +267,6 @@ class MarstekModeButton(CoordinatorEntity, ButtonEntity):
             return {
                 "mode": MODE_AI,
                 "ai_cfg": {"enable": 1},
-            }
-        elif self._mode == MODE_MANUAL:
-            return {
-                "mode": MODE_MANUAL,
-                "manual_cfg": dict(DEFAULT_MANUAL_MODE_CFG),
             }
 
         return {}
@@ -297,7 +358,11 @@ class MarstekMultiDeviceModeButton(CoordinatorEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Handle the button press."""
-        config = self._build_mode_config()
+        if self._mode == MODE_MANUAL:
+            await self._async_press_manual_mode()
+            return
+
+        config = await self._async_build_mode_config()
 
         success = False
         last_error: str | None = None
@@ -378,7 +443,16 @@ class MarstekMultiDeviceModeButton(CoordinatorEntity, ButtonEntity):
                 err,
             )
 
-    def _build_mode_config(self) -> dict:
+    async def _async_press_manual_mode(self) -> None:
+        """Activate Manual mode by replaying the stored schedule."""
+        await _activate_manual_mode(
+            self.coordinator.hass,
+            self.device_coordinator.api,
+            self.device_mac,
+            self._update_cached_mode,
+        )
+
+    async def _async_build_mode_config(self) -> dict:
         """Build configuration for the selected mode."""
         if self._mode == MODE_AUTO:
             return {
@@ -389,11 +463,6 @@ class MarstekMultiDeviceModeButton(CoordinatorEntity, ButtonEntity):
             return {
                 "mode": MODE_AI,
                 "ai_cfg": {"enable": 1},
-            }
-        elif self._mode == MODE_MANUAL:
-            return {
-                "mode": MODE_MANUAL,
-                "manual_cfg": dict(DEFAULT_MANUAL_MODE_CFG),
             }
 
         return {}
