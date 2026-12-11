@@ -20,7 +20,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, MODE_MANUAL
+from .const import DOMAIN, MAX_RETRIES, MODE_MANUAL, RETRY_DELAY
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -164,16 +164,32 @@ async def async_apply_manual_schedule(
         _batch_unsupported.add(device_key)
 
     failed: list[int] = []
-    for slot in payload:
-        try:
-            accepted = await api.set_es_mode(
-                {"mode": MODE_MANUAL, "manual_cfg": slot}
-            )
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.error("Error setting schedule slot %s: %s", slot.get("time_num"), err)
-            accepted = False
-        if not accepted:
-            failed.append(int(slot["time_num"]))
-        await asyncio.sleep(0.3)
+    pending = list(enumerate(payload))
+    # The device is known to drop UDP packets entirely for stretches of time,
+    # so retry rejected/unanswered slots instead of failing the whole write.
+    for attempt in range(1, MAX_RETRIES + 1):
+        still_pending = []
+        for _, slot in pending:
+            try:
+                accepted = await api.set_es_mode(
+                    {"mode": MODE_MANUAL, "manual_cfg": slot}
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning(
+                    "Error setting schedule slot %s (attempt %d/%d): %s",
+                    slot.get("time_num"),
+                    attempt,
+                    MAX_RETRIES,
+                    err,
+                )
+                accepted = False
+            if not accepted:
+                still_pending.append(slot)
+            await asyncio.sleep(0.3)
+        pending = still_pending
+        if not pending:
+            return []
+        if attempt < MAX_RETRIES:
+            await asyncio.sleep(RETRY_DELAY)
 
-    return failed
+    return [int(slot["time_num"]) for slot in pending]
