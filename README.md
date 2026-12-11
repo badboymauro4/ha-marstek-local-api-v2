@@ -96,13 +96,14 @@ Every sensor listed above also exists in an aggregated form under the **Marstek 
 
 ### Mode Control Buttons
 
-Each battery exposes three button entities for quick mode switching:
+Each battery exposes four button entities for quick mode switching:
 
 - `button.marstek_auto_mode` - Switch to Auto mode
 - `button.marstek_ai_mode` - Switch to AI mode
 - `button.marstek_manual_mode` - Switch to Manual mode
+- `button.marstek_ups_mode` - Switch to UPS mode (firmware dependent, verified on Venus A fw151)
 
-The `sensor.marstek_operating_mode` displays the current active mode (Auto, AI, Manual, or Passive). **Passive mode** requires parameters (power and duration) and can only be activated via the `set_passive_mode` service (see Services section below).
+The `sensor.marstek_operating_mode` displays the current active mode (Auto, AI, Manual, Passive, or UPS). **Passive mode** requires parameters (power and duration) and can only be activated via the `set_passive_mode` service (see Services section below).
 
 ---
 

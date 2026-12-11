@@ -19,7 +19,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, MAX_SCHEDULE_SLOTS, MODE_MANUAL
+from .const import DOMAIN, MODE_MANUAL
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,6 +74,10 @@ class ManualScheduleStore:
     ) -> list[dict[str, Any]]:
         """Merge (or, with replace=True, overwrite) slots for a device and persist.
 
+        Only slots explicitly configured through the integration are stored:
+        the device preserves slots it does not receive, so replaying just the
+        known slots never wipes schedules configured in the Marstek app.
+
         Returns the resulting schedule.
         """
         data = await self._async_get_data()
@@ -88,26 +92,19 @@ class ManualScheduleStore:
         for slot in new_slots:
             merged[int(slot["time_num"])] = normalize_slot(slot)
 
-        # Pad to the full slot range so stored state always mirrors the device
-        result: list[dict[str, Any]] = []
-        for time_num in range(MAX_SCHEDULE_SLOTS):
-            if time_num in merged:
-                result.append(merged[time_num])
-            else:
-                result.append(
-                    {
-                        "time_num": time_num,
-                        "start_time": "00:00",
-                        "end_time": "00:00",
-                        "week_set": 0,
-                        "power": 0,
-                        "enable": 0,
-                    }
-                )
+        result: list[dict[str, Any]] = [
+            merged[time_num] for time_num in sorted(merged)
+        ]
 
         data[device_mac] = result
         await self._store.async_save(data)
         return result
+
+    async def async_clear(self, device_mac: str) -> None:
+        """Forget the stored schedule for a device (after wiping it on the device)."""
+        data = await self._async_get_data()
+        data[device_mac] = []
+        await self._store.async_save(data)
 
 
 def get_schedule_store(hass: HomeAssistant) -> ManualScheduleStore:

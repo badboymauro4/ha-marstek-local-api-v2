@@ -417,23 +417,24 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             }
             for i in range(MAX_SCHEDULE_SLOTS)
         ]
-        schedule = await get_schedule_store(hass).async_update(
-            store_mac, cleared_slots, replace=True
-        )
 
         try:
-            failed_slots = await async_apply_manual_schedule(device_coordinator.api, schedule)
+            failed_slots = await async_apply_manual_schedule(
+                device_coordinator.api, cleared_slots
+            )
         except Exception as err:
             _LOGGER.error("Error clearing manual schedules: %s", err)
             raise HomeAssistantError(f"Failed to clear manual schedules: {err}") from err
 
         if not failed_slots:
+            # Forget the mirror so a later Manual mode activation does not
+            # replay stale (disabled) slots over schedules set elsewhere.
+            await get_schedule_store(hass).async_clear(store_mac)
             _apply_local_mode_state(
                 device_coordinator,
                 aggregate_coordinator,
                 device_identifier,
                 MODE_MANUAL,
-                {"manual_cfg": [dict(slot) for slot in schedule]},
             )
 
         hass.async_create_task(

@@ -20,6 +20,7 @@ from .const import (
     MODE_AI,
     MODE_AUTO,
     MODE_MANUAL,
+    MODE_UPS,
     RETRY_DELAY,
 )
 from .coordinator import MarstekDataUpdateCoordinator, MarstekMultiDeviceCoordinator
@@ -36,6 +37,8 @@ def _mode_state_from_config(mode: str, config: dict) -> dict:
         state["auto_cfg"] = dict(config["auto_cfg"])
     elif mode == MODE_AI and "ai_cfg" in config:
         state["ai_cfg"] = dict(config["ai_cfg"])
+    elif mode == MODE_UPS and "ups_cfg" in config:
+        state["ups_cfg"] = dict(config["ups_cfg"])
     elif mode == MODE_MANUAL and "manual_cfg" in config:
         manual_cfg = config["manual_cfg"]
         if isinstance(manual_cfg, list):
@@ -60,14 +63,15 @@ async def _activate_manual_mode(
     replaced by whatever we send.
     """
     schedule = await get_schedule_store(hass).async_get(device_mac)
-    if schedule is None:
+    if not schedule:
         raise HomeAssistantError(
             f"No manual schedule known for device {device_mac}. The Marstek API "
             "cannot read schedules from the battery, so switching to Manual mode "
             "would overwrite the schedule configured in the Marstek app. Set the "
             "schedule once with the marstek_local_api.set_manual_schedule (or "
             "set_manual_schedules) service; it is then remembered and replayed "
-            "whenever Manual mode is activated."
+            "whenever Manual mode is activated. Schedules that exist only in the "
+            "app are left untouched."
         )
 
     last_failed: list[int] = []
@@ -137,6 +141,12 @@ async def async_setup_entry(
                     device_mac=mac,
                     device_data=device_data,
                 ),
+                MarstekMultiDeviceUPSModeButton(
+                    coordinator=coordinator,
+                    device_coordinator=device_coordinator,
+                    device_mac=mac,
+                    device_data=device_data,
+                ),
             ])
     else:
         # Single device mode
@@ -144,6 +154,7 @@ async def async_setup_entry(
             MarstekAutoModeButton(coordinator, entry),
             MarstekAIModeButton(coordinator, entry),
             MarstekManualModeButton(coordinator, entry),
+            MarstekUPSModeButton(coordinator, entry),
         ])
 
     async_add_entities(entities)
@@ -268,6 +279,11 @@ class MarstekModeButton(CoordinatorEntity, ButtonEntity):
                 "mode": MODE_AI,
                 "ai_cfg": {"enable": 1},
             }
+        elif self._mode == MODE_UPS:
+            return {
+                "mode": MODE_UPS,
+                "ups_cfg": {"enable": 1},
+            }
 
         return {}
 
@@ -314,6 +330,18 @@ class MarstekManualModeButton(MarstekModeButton):
     ) -> None:
         """Initialize the Manual mode button."""
         super().__init__(coordinator, entry, MODE_MANUAL, "Manual mode", "mdi:calendar-clock")
+
+
+class MarstekUPSModeButton(MarstekModeButton):
+    """Button to switch to UPS mode."""
+
+    def __init__(
+        self,
+        coordinator: MarstekDataUpdateCoordinator,
+        entry: ConfigEntry,
+    ) -> None:
+        """Initialize the UPS mode button."""
+        super().__init__(coordinator, entry, MODE_UPS, "UPS mode", "mdi:power-plug-battery")
 
 
 class MarstekMultiDeviceModeButton(CoordinatorEntity, ButtonEntity):
@@ -464,6 +492,11 @@ class MarstekMultiDeviceModeButton(CoordinatorEntity, ButtonEntity):
                 "mode": MODE_AI,
                 "ai_cfg": {"enable": 1},
             }
+        elif self._mode == MODE_UPS:
+            return {
+                "mode": MODE_UPS,
+                "ups_cfg": {"enable": 1},
+            }
 
         return {}
 
@@ -534,4 +567,20 @@ class MarstekMultiDeviceManualModeButton(MarstekMultiDeviceModeButton):
         """Initialize the Manual mode button."""
         super().__init__(
             coordinator, device_coordinator, device_mac, device_data, MODE_MANUAL, "Manual mode", "mdi:calendar-clock"
+        )
+
+
+class MarstekMultiDeviceUPSModeButton(MarstekMultiDeviceModeButton):
+    """Button to switch to UPS mode in multi-device mode."""
+
+    def __init__(
+        self,
+        coordinator: MarstekMultiDeviceCoordinator,
+        device_coordinator: MarstekDataUpdateCoordinator,
+        device_mac: str,
+        device_data: dict,
+    ) -> None:
+        """Initialize the UPS mode button."""
+        super().__init__(
+            coordinator, device_coordinator, device_mac, device_data, MODE_UPS, "UPS mode", "mdi:power-plug-battery"
         )
