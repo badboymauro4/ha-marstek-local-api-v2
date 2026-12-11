@@ -164,12 +164,12 @@ async def async_apply_manual_schedule(
         _batch_unsupported.add(device_key)
 
     failed: list[int] = []
-    pending = list(enumerate(payload))
+    pending = list(payload)
     # The device is known to drop UDP packets entirely for stretches of time,
     # so retry rejected/unanswered slots instead of failing the whole write.
     for attempt in range(1, MAX_RETRIES + 1):
         still_pending = []
-        for _, slot in pending:
+        for slot in pending:
             try:
                 accepted = await api.set_es_mode(
                     {"mode": MODE_MANUAL, "manual_cfg": slot}

@@ -26,6 +26,7 @@ from .const import (
 )
 from .coordinator import MarstekDataUpdateCoordinator, MarstekMultiDeviceCoordinator
 from .schedule import async_apply_manual_schedule, get_schedule_store
+from .schedule_entities import power_limit_for_model
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,6 +41,20 @@ SERVICE_REQUEST_SYNC_SCHEMA = vol.Schema(
 def _days_to_week_set(days: list[str]) -> int:
     """Convert list of day names to week_set bitmap."""
     return sum(WEEKDAY_MAP[day] for day in days)
+
+
+def _validate_schedule_power(device_coordinator: MarstekDataUpdateCoordinator, power: int) -> None:
+    """Reject schedule power beyond the device's supported range.
+
+    The device answers 'Invalid params' for out-of-limit values (Venus A:
+    1200 W), so fail fast with a clear message instead.
+    """
+    limit = power_limit_for_model(device_coordinator.device_model)
+    if abs(power) > limit:
+        raise HomeAssistantError(
+            f"Power {power} W is out of range for {device_coordinator.device_model}: "
+            f"the device supports at most {limit} W"
+        )
 
 
 SERVICE_SET_MANUAL_SCHEDULE_SCHEMA = vol.Schema(
@@ -284,6 +299,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError(
                 f"Could not determine device MAC for device {device_id}"
             )
+        _validate_schedule_power(device_coordinator, power)
 
         # Build manual_cfg
         manual_cfg = {
@@ -344,6 +360,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
         new_slots = []
         for schedule in schedules:
+            _validate_schedule_power(device_coordinator, schedule["power"])
             start_time: time = schedule["start_time"]
             end_time: time = schedule["end_time"]
             new_slots.append(
