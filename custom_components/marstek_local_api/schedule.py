@@ -119,6 +119,12 @@ def get_schedule_store(hass: HomeAssistant) -> ManualScheduleStore:
     return store
 
 
+# Devices whose firmware silently ignores a batch manual_cfg list (observed on
+# Venus A fw151): remember them so we do not pay a command timeout on every
+# write before falling back to per-slot calls.
+_batch_unsupported: set[str] = set()
+
+
 async def async_apply_manual_schedule(
     api: Any,
     slots: list[dict[str, Any]],
@@ -127,7 +133,7 @@ async def async_apply_manual_schedule(
 
     Tries a single ES.SetMode call carrying all slots first (the fast path on
     firmware that accepts a slot list) and falls back to per-slot calls, which
-    is what the integration historically used.
+    is what the integration historically used and what Venus A fw151 accepts.
 
     Returns the list of slot numbers the device rejected.
     """
@@ -136,12 +142,15 @@ async def async_apply_manual_schedule(
 
     ordered = sorted(slots, key=lambda slot: int(slot["time_num"]))
     payload = [normalize_slot(slot) for slot in ordered]
+    device_key = getattr(api, "host", None) or id(api)
 
-    try:
-        if await api.set_es_mode({"mode": MODE_MANUAL, "manual_cfg": payload}):
-            return []
-    except Exception as err:  # noqa: BLE001
-        _LOGGER.debug("Batch manual_cfg write failed, falling back per slot: %s", err)
+    if device_key not in _batch_unsupported:
+        try:
+            if await api.set_es_mode({"mode": MODE_MANUAL, "manual_cfg": payload}):
+                return []
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Batch manual_cfg write failed, falling back per slot: %s", err)
+        _batch_unsupported.add(device_key)
 
     failed: list[int] = []
     for slot in payload:
