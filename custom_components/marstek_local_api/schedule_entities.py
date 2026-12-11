@@ -49,6 +49,22 @@ POWER_MIN = -10000
 POWER_MAX = 10000
 POWER_STEP = 50
 
+# Verified device power limits; the device rejects out-of-limit schedule
+# power values with "Invalid params" (Venus A fw151, tested).
+DEVICE_POWER_LIMITS: dict[str, int] = {
+    "venus a": 1200,
+}
+
+
+def power_limit_for_model(device_model: str | None) -> int:
+    """Return the schedule power limit (W) for a device model."""
+    if device_model:
+        base = device_model.lower().replace(" ", "")
+        for model_key, limit in DEVICE_POWER_LIMITS.items():
+            if model_key.replace(" ", "") in base:
+                return limit
+    return POWER_MAX
+
 
 def _week_set_to_preset(week_set: int) -> str:
     for preset, mask in DAY_PRESETS.items():
@@ -187,15 +203,15 @@ class ScheduleSlotPowerEntity(_ScheduleSlotEntity, NumberEntity):
     """Power of a schedule slot (negative = charge, positive = discharge)."""
 
     _attr_mode = NumberMode.BOX
-    _attr_native_min_value = POWER_MIN
-    _attr_native_max_value = POWER_MAX
     _attr_native_step = POWER_STEP
     _attr_native_unit_of_measurement = "W"
 
-    def __init__(self, *args: Any) -> None:
+    def __init__(self, *args: Any, power_limit: int = POWER_MAX) -> None:
         """Initialize the number entity."""
         super().__init__(*args)
         self._attr_name = f"Schedule slot {self._slot_num} power"
+        self._attr_native_min_value = -power_limit
+        self._attr_native_max_value = power_limit
 
     @property
     def native_value(self) -> float | None:
@@ -242,6 +258,7 @@ def _build_slot_entities(
     api: Any,
     device_mac: str,
     slot_nums: list[int],
+    power_limit: int = POWER_MAX,
 ) -> list[Entity]:
     """Create all entities for the given slot numbers."""
     entities: list[Entity] = []
@@ -252,7 +269,7 @@ def _build_slot_entities(
                 ScheduleSlotSwitchEntity(*base, "enable"),
                 ScheduleSlotTimeEntity(*base, "start", field="start_time"),
                 ScheduleSlotTimeEntity(*base, "end", field="end_time"),
-                ScheduleSlotPowerEntity(*base, "power"),
+                ScheduleSlotPowerEntity(*base, "power", power_limit=power_limit),
                 ScheduleSlotDaysEntity(*base, "days"),
             ]
         )
@@ -265,9 +282,11 @@ async def async_setup_slot_entities_for_device(
     api: Any,
     device_mac: str,
     async_add_entities,
+    device_model: str | None = None,
 ) -> None:
     """Create entities for existing slots and add new ones as they appear."""
 
+    power_limit = power_limit_for_model(device_model)
     created: set[int] = set()
 
     def _existing_slot_nums() -> list[int]:
@@ -283,7 +302,9 @@ async def async_setup_slot_entities_for_device(
         new_nums = [num for num in _existing_slot_nums() if num not in created]
         if new_nums:
             created.update(new_nums)
-            async_add_entities(_build_slot_entities(store, api, device_mac, new_nums))
+            async_add_entities(
+                _build_slot_entities(store, api, device_mac, new_nums, power_limit)
+            )
 
     @callback
     def _handle_schedule_changed(payload: dict) -> None:

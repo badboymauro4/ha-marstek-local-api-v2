@@ -23,12 +23,18 @@ async def async_setup_entry(
     if isinstance(coordinator, MarstekMultiDeviceCoordinator):
         for mac in coordinator.get_device_macs():
             device_coordinator = coordinator.device_coordinators[mac]
+            device_data = next(
+                (d for d in coordinator.devices if (d.get("ble_mac") or d.get("wifi_mac")) == mac),
+                {},
+            )
             await async_setup_slot_entities_for_device(
-                entry, store, device_coordinator.api, mac, async_add_entities
+                entry, store, device_coordinator.api, mac, async_add_entities,
+                device_model=device_data.get("device"),
             )
     else:
         mac = entry.data.get("ble_mac") or entry.data.get("wifi_mac")
         if mac:
             await async_setup_slot_entities_for_device(
-                entry, store, coordinator.api, mac, async_add_entities
+                entry, store, coordinator.api, mac, async_add_entities,
+                device_model=entry.data.get("device"),
             )
