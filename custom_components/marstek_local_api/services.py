@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from datetime import time
+from typing import Any
 
 import voluptuous as vol
 
@@ -10,6 +11,7 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.util.yaml import load_yaml
 
 from .const import (
     DATA_COORDINATOR,
@@ -75,11 +77,45 @@ SERVICE_SET_MANUAL_SCHEDULE_SCHEMA = vol.Schema(
     }
 )
 
+def _coerce_schedule_list(value: Any) -> list[Any]:
+    """Normalize the 'schedules' field to a list of slot dicts.
+
+    The action UI's YAML editor makes it easy to paste the wrong shape: some
+    pastes keep the 'schedules:' wrapper, others arrive as a raw string (or
+    unparseable YAML, which the frontend sends as None). Accept all of these
+    instead of failing with a cryptic "expected a list ... Got None".
+    """
+    if value is None or value == "":
+        raise vol.Invalid(
+            "schedules must be a YAML list of slot definitions "
+            "(each with time_num, start_time, end_time)"
+        )
+    if isinstance(value, str):
+        try:
+            value = load_yaml(value)
+        except Exception as err:  # noqa: BLE001 - surface a readable error
+            raise vol.Invalid(f"schedules contains invalid YAML: {err}") from err
+    if isinstance(value, dict):
+        # A pasted block that kept the 'schedules:' wrapper around the list.
+        if set(value.keys()) == {"schedules"}:
+            value = value["schedules"]
+        else:
+            raise vol.Invalid(
+                "schedules must be a list of slot definitions, not a mapping; "
+                "paste only the list items (starting with '- time_num: ...')"
+            )
+    if not isinstance(value, list):
+        raise vol.Invalid(f"schedules must be a list, got {type(value).__name__}")
+    return value
+
+
 SERVICE_SET_MANUAL_SCHEDULES_SCHEMA = vol.Schema(
     {
         vol.Required("device_id"): cv.string,
-        vol.Required("schedules"): [
-            vol.Schema(
+        vol.Required("schedules"): vol.All(
+            _coerce_schedule_list,
+            [
+                vol.Schema(
                 {
                     vol.Required("time_num"): vol.All(vol.Coerce(int), vol.Range(min=0, max=MAX_SCHEDULE_SLOTS - 1)),
                     vol.Required("start_time"): cv.time,
@@ -90,8 +126,9 @@ SERVICE_SET_MANUAL_SCHEDULES_SCHEMA = vol.Schema(
                     vol.Optional("power", default=0): vol.Coerce(int),  # Negative=charge, positive=discharge, 0=no limit
                     vol.Optional("enabled", default=True): cv.boolean,
                 }
-            )
-        ],
+            ),
+            ],
+        ),
     }
 )
 
