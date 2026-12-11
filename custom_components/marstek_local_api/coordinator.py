@@ -147,10 +147,14 @@ class MarstekMultiDeviceCoordinator(DataUpdateCoordinator):
         else:
             aggregates["average_soc"] = None
 
-        # Available capacity
-        if total_capacity > 0 and aggregates["average_soc"] is not None:
+        # Available capacity: prefer the sum of the per-device remaining
+        # capacities (bat_capacity) over an SOC-based estimate, which used an
+        # inverted formula ((100 - soc) instead of soc).
+        if aggregates["total_remaining_capacity"]:
+            aggregates["total_available_capacity"] = aggregates["total_remaining_capacity"]
+        elif total_capacity > 0 and aggregates["average_soc"] is not None:
             aggregates["total_available_capacity"] = (
-                (100 - aggregates["average_soc"]) * total_capacity / 100
+                aggregates["average_soc"] * total_capacity / 100
             )
         else:
             aggregates["total_available_capacity"] = None

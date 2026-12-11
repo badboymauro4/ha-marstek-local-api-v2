@@ -41,6 +41,7 @@ _LOGGER = logging.getLogger(__name__)
 # Hardware version detection
 HW_VERSION_2: Final = "2.0"
 HW_VERSION_3: Final = "3.0"
+HW_VERSION_A: Final = "A"  # Venus A (model string has no version suffix)
 
 
 def parse_hardware_version(device_model: str) -> str:
@@ -50,9 +51,15 @@ def parse_hardware_version(device_model: str) -> str:
         "VenusE" -> "2.0"
         "VenusE 3.0" -> "3.0"
         "VenusD" -> "2.0"
+        "Venus A" -> "A"
     """
     if not device_model:
         return HW_VERSION_2
+
+    # Venus A has its own scaling profile (verified against fw 147-151):
+    # energy and capacity fields arrive in plain Wh/°C, unlike VenusE 2.0.
+    if "venus a" in device_model.lower() or "venusa" in device_model.lower().replace(" ", ""):
+        return HW_VERSION_A
 
     # Check for explicit version in model name
     match = re.search(r'(\d+\.\d+)', device_model)
@@ -102,6 +109,7 @@ class CompatibilityMatrix:
             (HW_VERSION_2, 154): 0.1,    # FW 154+: raw value in deci-°C (÷0.1 = ×10)
             (HW_VERSION_3, 0): 1.0,      # FW 0+: raw value in °C
             (HW_VERSION_3, 139): 10.0,   # FW 0+: raw value in deca-°C (÷10)
+            (HW_VERSION_A, 0): 1.0,      # FW 0+: raw value in °C (verified fw151)
         },
 
         # Battery capacity (Wh)
@@ -110,6 +118,7 @@ class CompatibilityMatrix:
             (HW_VERSION_2, 154): 1.0,    # FW 154+: raw value in Wh
             (HW_VERSION_3, 0): 1.0,      # FW 0+: raw value in Wh
             (HW_VERSION_3, 139): 0.1,      # FW 0+: raw value in deci-Wh (÷0.1)
+            (HW_VERSION_A, 0): 1.0,      # FW 0+: raw value in Wh (verified fw151: 1106 Wh @ 26% of 4160 Wh)
         },
 
         # Battery power (W)
@@ -117,6 +126,7 @@ class CompatibilityMatrix:
             (HW_VERSION_2, 0): 10.0,     # FW 0-153: raw value in deca-W (÷10)
             (HW_VERSION_2, 154): 1.0,    # FW 154+: raw value in W
             (HW_VERSION_3, 0): 1.0,      # FW 0+: raw value in W
+            (HW_VERSION_A, 0): 1.0,      # FW 0+: raw value in W
         },
 
         # Grid import energy (Wh)
@@ -124,6 +134,7 @@ class CompatibilityMatrix:
             (HW_VERSION_2, 0): 0.1,      # FW 0-153: raw × 10 = Wh (÷0.1)
             (HW_VERSION_2, 154): 0.01,   # FW 154+: raw × 100 = Wh (÷0.01)
             (HW_VERSION_3, 0): 1.0,      # FW 0+: raw value in Wh
+            (HW_VERSION_A, 0): 1.0,      # FW 0+: raw value in Wh (verified fw151; fixes ×10 issue #104/#125)
         },
 
         # Grid export energy (Wh)
@@ -131,6 +142,7 @@ class CompatibilityMatrix:
             (HW_VERSION_2, 0): 0.1,      # FW 0-153: raw × 10 = Wh (÷0.1)
             (HW_VERSION_2, 154): 0.01,   # FW 154+: raw × 100 = Wh (÷0.01)
             (HW_VERSION_3, 0): 1.0,      # FW 0+: raw value in Wh
+            (HW_VERSION_A, 0): 1.0,      # FW 0+: raw value in Wh (verified fw151; fixes ×10 issue #104/#125)
         },
 
         # Load energy (Wh)
@@ -138,6 +150,7 @@ class CompatibilityMatrix:
             (HW_VERSION_2, 0): 0.1,      # FW 0-153: raw × 10 = Wh (÷0.1)
             (HW_VERSION_2, 154): 0.01,   # FW 154+: raw × 100 = Wh (÷0.01)
             (HW_VERSION_3, 0): 1.0,      # FW 0+: raw value in Wh
+            (HW_VERSION_A, 0): 1.0,      # FW 0+: raw value in Wh
         },
 
         # Battery voltage (V) - ALWAYS scaled by 100

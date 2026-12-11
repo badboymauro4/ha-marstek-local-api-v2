@@ -52,14 +52,22 @@ def _wh_to_kwh(value: float | int | None) -> float | None:
 
 
 def _available_capacity_kwh(data: dict) -> float | None:
-    """Calculate remaining capacity in kilowatt-hours."""
+    """Return remaining battery capacity in kilowatt-hours.
+
+    The device reports the remaining capacity directly (bat_capacity, in Wh);
+    fall back to SOC-based estimation only if that field is missing.
+    """
     battery = data.get("battery", {})
+    remaining = battery.get("bat_capacity")
+    if remaining is not None:
+        return _wh_to_kwh(remaining)
+
     soc = battery.get("soc")
     rated = battery.get("rated_capacity")
     if soc is None or rated is None:
         return None
     try:
-        return _wh_to_kwh((100 - float(soc)) * float(rated) / 100)
+        return _wh_to_kwh(float(soc) * float(rated) / 100)
     except (TypeError, ValueError):
         return None
 
