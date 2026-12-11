@@ -17,6 +17,7 @@ import logging
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN, MODE_MANUAL
@@ -25,6 +26,10 @@ _LOGGER = logging.getLogger(__name__)
 
 STORAGE_KEY = f"{DOMAIN}.manual_schedules"
 STORAGE_VERSION = 1
+
+# Fired (with {"mac": <device_mac>}) whenever the stored schedule of a device
+# changes, so schedule entities can refresh.
+SIGNAL_SCHEDULE_CHANGED = f"{DOMAIN}_schedule_changed"
 
 SLOT_KEYS = ("time_num", "start_time", "end_time", "week_set", "power", "enable")
 
@@ -44,6 +49,7 @@ class ManualScheduleStore:
 
     def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the store."""
+        self._hass = hass
         self._store = Store[dict[str, list[dict[str, Any]]]](
             hass, STORAGE_VERSION, STORAGE_KEY
         )
@@ -65,6 +71,12 @@ class ManualScheduleStore:
         if not slots:
             return None
         return [dict(slot) for slot in slots]
+
+    def get_cached(self, device_mac: str) -> list[dict[str, Any]] | None:
+        """Synchronously return the already-loaded schedule for a device."""
+        if self._data is None or device_mac not in self._data:
+            return None
+        return [dict(slot) for slot in self._data[device_mac]]
 
     async def async_update(
         self,
@@ -98,6 +110,7 @@ class ManualScheduleStore:
 
         data[device_mac] = result
         await self._store.async_save(data)
+        async_dispatcher_send(self._hass, SIGNAL_SCHEDULE_CHANGED, {"mac": device_mac})
         return result
 
     async def async_clear(self, device_mac: str) -> None:
@@ -105,6 +118,7 @@ class ManualScheduleStore:
         data = await self._async_get_data()
         data[device_mac] = []
         await self._store.async_save(data)
+        async_dispatcher_send(self._hass, SIGNAL_SCHEDULE_CHANGED, {"mac": device_mac})
 
 
 def get_schedule_store(hass: HomeAssistant) -> ManualScheduleStore:

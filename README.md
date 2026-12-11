@@ -127,6 +127,8 @@ The integration provides three services for configuring manual mode schedules. M
 > - Every schedule service call updates the mirror. If you change schedules in the Marstek app afterwards, re-enter them once via the services so the mirror matches the device again.
 > - If no schedule is known yet, activating Manual mode is refused with a clear error instead of wiping the app-configured schedule.
 
+**Schedule entities:** every slot that exists in the mirror is also exposed as UI entities under the battery device — an enable switch, `start`/`end` time pickers, a power number (W, negative = charge) and a days selector (`Every day` / `Weekdays` / `Weekend` / `None`; custom day combinations via the service). Editing any of them updates the mirror (persisted in HA storage, so it survives restarts) and pushes the schedule to the battery. Because the Marstek API only accepts schedule writes together with a mode, editing a schedule also switches the battery to Manual mode.
+
 | Service | Description |
 | --- | --- |
 | `marstek_local_api.set_manual_schedule` | Configure a single schedule slot (0-9) with time, days, and power settings. |
