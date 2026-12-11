@@ -512,6 +512,10 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         )
         target_label = device_identifier or device_id
 
+        # Same physical inverter limit as the schedules: the device answers
+        # "Invalid params" beyond it, so fail fast with a clear message.
+        _validate_schedule_power(device_coordinator, power)
+
         # Build passive mode config
         config = {
             "mode": MODE_PASSIVE,
