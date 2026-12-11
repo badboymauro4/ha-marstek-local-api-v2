@@ -1,7 +1,5 @@
 {
   "name": "Marstek Local API",
   "render_readme": true,
-  "content_in_root": false,
-  "filename": "marstek_local_api.zip",
-  "zip_release": false
+  "content_in_root": false
 }

@@ -18,7 +18,6 @@ from .const import (
     COMMAND_MAX_ATTEMPTS,
     COMMAND_TIMEOUT,
     DEFAULT_SCAN_INTERVAL,
-    DEVICE_MODEL_VENUS_D,
     UPDATE_INTERVAL_FAST,
     UPDATE_INTERVAL_MEDIUM,
     UPDATE_INTERVAL_SLOW,
@@ -44,6 +43,9 @@ class MarstekMultiDeviceCoordinator(DataUpdateCoordinator):
         self.device_coordinators: dict[str, MarstekDataUpdateCoordinator] = {}
         self.update_count = 1
         self._config_entry = config_entry
+        # Last known lifetime totals, so a device dropping out (or reporting
+        # None) cannot make a lifetime counter jump backwards (upstream #142).
+        self._lifetime_totals: dict[str, float] = {}
 
         super().__init__(
             hass,
@@ -186,23 +188,35 @@ class MarstekMultiDeviceCoordinator(DataUpdateCoordinator):
         else:
             aggregates["combined_state"] = "idle"
 
-        # Energy aggregates
-        aggregates["total_pv_energy"] = sum(
-            d.get("es", {}).get("total_pv_energy", 0) or 0
-            for d in all_device_data
-        )
-        aggregates["total_grid_import"] = sum(
-            d.get("es", {}).get("total_grid_input_energy", 0) or 0
-            for d in all_device_data
-        )
-        aggregates["total_grid_export"] = sum(
-            d.get("es", {}).get("total_grid_output_energy", 0) or 0
-            for d in all_device_data
-        )
-        aggregates["total_load_energy"] = sum(
-            d.get("es", {}).get("total_load_energy", 0) or 0
-            for d in all_device_data
-        )
+        # Energy aggregates. These are lifetime counters: only sum devices
+        # that actually reported a value, and never let the total go
+        # backwards (a device dropping out would otherwise corrupt the
+        # Energy Dashboard statistics, upstream issue #142). A reload of the
+        # integration resets the monotonic guard.
+        lifetime_sources = {
+            "total_pv_energy": ("es", "total_pv_energy"),
+            "total_grid_import": ("es", "total_grid_input_energy"),
+            "total_grid_export": ("es", "total_grid_output_energy"),
+            "total_load_energy": ("es", "total_load_energy"),
+        }
+        for agg_key, (section, field) in lifetime_sources.items():
+            reported = [
+                d.get(section, {}).get(field)
+                for d in all_device_data
+                if d.get(section, {}).get(field) is not None
+            ]
+            total = sum(reported) if reported else None
+            previous = self._lifetime_totals.get(agg_key)
+            if total is not None and (previous is None or total >= previous):
+                self._lifetime_totals[agg_key] = total
+            elif previous is not None:
+                _LOGGER.debug(
+                    "Lifetime counter %s dropped to %s (last %s); keeping last value",
+                    agg_key,
+                    total,
+                    previous,
+                )
+            aggregates[agg_key] = self._lifetime_totals.get(agg_key)
         aggregates["total_solar_power"] = sum(
             d.get("es", {}).get("pv_power", 0) or 0
             for d in all_device_data
@@ -306,6 +320,20 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
         if self._config_entry:
             return self._config_entry.data.get("ble_mac") or self._config_entry.data.get("wifi_mac")
         return None
+
+    # Readings at or beyond 2**31 carry a UINT32 overflow signature (e.g.
+    # 4,294,967,295 scaled spikes on EM.GetStatus.total_power, upstream issue
+    # #150). No legitimate power or energy value approaches this magnitude.
+    _UINT32_SENTINEL = 2 ** 31
+
+    def _reject_implausible(self, value: Any) -> Any:
+        """Return None for corrupted UINT32-signature readings, else the value."""
+        if isinstance(value, (int, float)) and abs(value) >= self._UINT32_SENTINEL:
+            _LOGGER.warning(
+                "Ignoring implausible reading %s (UINT32 overflow signature)", value
+            )
+            return None
+        return value
 
     def _update_device_version(self, device_info: dict) -> None:
         """Update device firmware/hardware version and reinitialize compatibility matrix if changed.
@@ -503,6 +531,11 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
                     es_status["total_load_energy"] = self.compatibility.scale_value(
                         es_status["total_load_energy"], "total_load_energy"
                     )
+                for es_field in ("ongrid_power", "offgrid_power", "pv_power"):
+                    if es_field in es_status:
+                        es_status[es_field] = self._reject_implausible(
+                            es_status[es_field]
+                        )
 
                 data["es"] = es_status
                 self.category_last_updated["es"] = time.time()
@@ -547,23 +580,40 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
                     await asyncio.sleep(_command_delay())  # Delay between API calls
                     em_status = await self.api.get_em_status(**_command_kwargs())
                     if em_status:
+                        if "total_power" in em_status:
+                            # UINT32 overflow spikes were observed on this
+                            # exact field (upstream issue #150).
+                            em_status["total_power"] = self._reject_implausible(
+                                em_status["total_power"]
+                            )
                         data["em"] = em_status
                         self.category_last_updated["em"] = time.time()
                         had_success = True
                 except Exception as err:
                     _LOGGER.debug("Failed to get EM status: %s", err)
 
-                # Only query PV for Venus D
-                if self.device_model == DEVICE_MODEL_VENUS_D:
-                    try:
-                        await asyncio.sleep(_command_delay())  # Delay between API calls
-                        pv_status = await self.api.get_pv_status(**_command_kwargs())
-                        if pv_status:
-                            data["pv"] = pv_status
-                            self.category_last_updated["pv"] = time.time()
-                            had_success = True
-                    except Exception as err:
-                        _LOGGER.debug("Failed to get PV status: %s", err)
+                # Venus A (fw151, probed) also exposes PV.GetStatus with
+                # pv1-pv3; the old Venus-D-only check left every other model's
+                # solar sensors at unknown/0. The call is error-tolerant, so
+                # models without PV support just log a debug message.
+                try:
+                    await asyncio.sleep(_command_delay())  # Delay between API calls
+                    pv_status = await self.api.get_pv_status(**_command_kwargs())
+                    if pv_status:
+                        for pv_field in (
+                            "pv1_power",
+                            "pv2_power",
+                            "pv3_power",
+                        ):
+                            if pv_field in pv_status:
+                                pv_status[pv_field] = self._reject_implausible(
+                                    pv_status[pv_field]
+                                )
+                        data["pv"] = pv_status
+                        self.category_last_updated["pv"] = time.time()
+                        had_success = True
+                except Exception as err:
+                    _LOGGER.debug("Failed to get PV status: %s", err)
 
                 try:
                     await asyncio.sleep(_command_delay())  # Delay between API calls
