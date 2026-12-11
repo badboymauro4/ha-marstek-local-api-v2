@@ -135,61 +135,100 @@ def get_schedule_store(hass: HomeAssistant) -> ManualScheduleStore:
 # write before falling back to per-slot calls.
 _batch_unsupported: set[str] = set()
 
+# Models whose firmware silently ignores a batch manual_cfg list (Venus A
+# fw151): skip the batch probe entirely instead of paying a probe timeout.
+_BATCH_UNSUPPORTED_MODELS = ("venus a", "venusa")
+
+# Per-write timeouts: the device answers within ~1s or is in one of its
+# silent UDP stretches, so a long timeout only adds dead waiting. Retry
+# pacing is handled below, not by the API layer.
+_BATCH_PROBE_TIMEOUT = 2
+_SLOT_WRITE_TIMEOUT = 5
+
 
 async def async_apply_manual_schedule(
     api: Any,
     slots: list[dict[str, Any]],
-) -> list[int]:
+    device_model: str | None = None,
+) -> dict[int, str]:
     """Push a full manual schedule to a device.
 
     Tries a single ES.SetMode call carrying all slots first (the fast path on
     firmware that accepts a slot list) and falls back to per-slot calls, which
     is what the integration historically used and what Venus A fw151 accepts.
 
-    Returns the list of slot numbers the device rejected.
+    Returns a dict mapping rejected/unanswered slot numbers to the reason.
     """
     if not slots:
-        return []
+        return {}
 
     ordered = sorted(slots, key=lambda slot: int(slot["time_num"]))
     payload = [normalize_slot(slot) for slot in ordered]
     device_key = getattr(api, "host", None) or id(api)
+    model_base = (device_model or "").lower().replace(" ", "")
 
-    if device_key not in _batch_unsupported:
+    # A one-element list is ignored by the same firmware that ignores longer
+    # lists, so only probe the batch path when there is something to batch.
+    if (
+        len(payload) > 1
+        and device_key not in _batch_unsupported
+        and not any(marker in model_base for marker in _BATCH_UNSUPPORTED_MODELS)
+    ):
         try:
-            if await api.set_es_mode({"mode": MODE_MANUAL, "manual_cfg": payload}):
-                return []
+            if await api.set_es_mode(
+                {"mode": MODE_MANUAL, "manual_cfg": payload},
+                timeout=_BATCH_PROBE_TIMEOUT,
+                max_attempts=1,
+            ):
+                return {}
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Batch manual_cfg write failed, falling back per slot: %s", err)
         _batch_unsupported.add(device_key)
 
-    failed: list[int] = []
+    failed: dict[int, str] = {}
     pending = list(payload)
     # The device is known to drop UDP packets entirely for stretches of time,
     # so retry rejected/unanswered slots instead of failing the whole write.
     for attempt in range(1, MAX_RETRIES + 1):
         still_pending = []
         for slot in pending:
+            slot_num = int(slot["time_num"])
             try:
                 accepted = await api.set_es_mode(
-                    {"mode": MODE_MANUAL, "manual_cfg": slot}
+                    {"mode": MODE_MANUAL, "manual_cfg": slot},
+                    timeout=_SLOT_WRITE_TIMEOUT,
+                    max_attempts=1,
                 )
             except Exception as err:  # noqa: BLE001
+                # A MarstekAPIError means the device answered with an error
+                # (e.g. "Invalid params"); it is a real rejection, not a
+                # dropped packet, but retry anyway in case it was transient.
                 _LOGGER.warning(
                     "Error setting schedule slot %s (attempt %d/%d): %s",
-                    slot.get("time_num"),
+                    slot_num,
                     attempt,
                     MAX_RETRIES,
                     err,
                 )
                 accepted = False
+                failed[slot_num] = f"device error: {err}"
+            else:
+                if accepted:
+                    failed.pop(slot_num, None)
+                else:
+                    failed[slot_num] = "no response from device"
             if not accepted:
                 still_pending.append(slot)
             await asyncio.sleep(0.3)
         pending = still_pending
         if not pending:
-            return []
+            return {}
         if attempt < MAX_RETRIES:
             await asyncio.sleep(RETRY_DELAY)
 
-    return [int(slot["time_num"]) for slot in pending]
+    return failed
+
+
+def format_failed_slots(failed: dict[int, str]) -> str:
+    """Format failed slots with their reasons for error messages."""
+    return "; ".join(f"slot {num}: {reason}" for num, reason in sorted(failed.items()))

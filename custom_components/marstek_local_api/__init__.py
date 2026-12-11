@@ -6,6 +6,7 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.loader import async_get_integration
 
 from .api import MarstekUDPClient
 from .const import (
@@ -32,6 +33,12 @@ PLATFORMS: list[Platform] = [
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Marstek Local API from a config entry."""
     hass.data.setdefault(DOMAIN, {})
+
+    try:
+        integration = async_get_integration(hass, DOMAIN)
+        _LOGGER.info("marstek_local_api version %s starting", integration.version)
+    except Exception:  # noqa: BLE001 - logging the version must never break setup
+        _LOGGER.info("marstek_local_api starting (version unknown)")
 
     # Get scan interval from options (Design Doc §297-302)
     scan_interval = entry.options.get("scan_interval", DEFAULT_SCAN_INTERVAL)

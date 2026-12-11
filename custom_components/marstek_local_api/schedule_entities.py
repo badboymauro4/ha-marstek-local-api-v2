@@ -32,6 +32,7 @@ from .schedule import (
     SIGNAL_SCHEDULE_CHANGED,
     ManualScheduleStore,
     async_apply_manual_schedule,
+    format_failed_slots,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -93,12 +94,14 @@ class _ScheduleSlotEntity(Entity):
         device_mac: str,
         slot_num: int,
         entity_kind: str,
+        device_model: str | None = None,
     ) -> None:
         """Initialize the slot entity."""
         super().__init__()
         self._store = store
         self._api = api
         self._device_mac = device_mac
+        self._device_model = device_model
         self._slot_num = slot_num
         self._attr_unique_id = f"{device_mac}_schedule_slot_{slot_num}_{entity_kind}"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, device_mac)})
@@ -126,13 +129,22 @@ class _ScheduleSlotEntity(Entity):
         }
 
     async def _async_write_slot(self, updates: dict[str, Any]) -> None:
-        """Merge updates into the slot, persist and push the schedule to the device."""
+        """Merge updates into the slot, persist and push it to the device.
+
+        Only this slot is written: the device preserves slots it does not
+        receive, so a single-slot write cannot disturb the others.
+        """
         slot = dict(self._get_slot() or self._default_slot())
         slot.update(updates)
-        schedule = await self._store.async_update(self._device_mac, [slot])
-        failed = await async_apply_manual_schedule(self._api, schedule)
+        await self._store.async_update(self._device_mac, [slot])
+        failed = await async_apply_manual_schedule(
+            self._api, [slot], getattr(self, "_device_model", None)
+        )
         if failed:
-            raise HomeAssistantError(f"Device rejected schedule slot(s) {failed}")
+            raise HomeAssistantError(
+                f"Device rejected schedule slot {self._slot_num}: "
+                f"{format_failed_slots(failed)}"
+            )
         _LOGGER.info(
             "Updated schedule slot %d for %s via entity (mode switched to %s)",
             self._slot_num,
@@ -160,9 +172,9 @@ class _ScheduleSlotEntity(Entity):
 class ScheduleSlotSwitchEntity(_ScheduleSlotEntity, SwitchEntity):
     """Enable/disable a schedule slot."""
 
-    def __init__(self, *args: Any) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Initialize the switch."""
-        super().__init__(*args)
+        super().__init__(*args, **kwargs)
         self._attr_name = f"Schedule slot {self._slot_num}"
 
     @property
@@ -182,9 +194,9 @@ class ScheduleSlotSwitchEntity(_ScheduleSlotEntity, SwitchEntity):
 class ScheduleSlotTimeEntity(_ScheduleSlotEntity, TimeEntity):
     """Start or end time of a schedule slot."""
 
-    def __init__(self, *args: Any, field: str) -> None:
+    def __init__(self, *args: Any, field: str, **kwargs: Any) -> None:
         """Initialize the time entity."""
-        super().__init__(*args)
+        super().__init__(*args, **kwargs)
         self._field = field
         self._attr_name = f"Schedule slot {self._slot_num} {field.replace('_', ' ')}"
 
@@ -206,9 +218,9 @@ class ScheduleSlotPowerEntity(_ScheduleSlotEntity, NumberEntity):
     _attr_native_step = POWER_STEP
     _attr_native_unit_of_measurement = "W"
 
-    def __init__(self, *args: Any, power_limit: int = POWER_MAX) -> None:
+    def __init__(self, *args: Any, power_limit: int = POWER_MAX, **kwargs: Any) -> None:
         """Initialize the number entity."""
-        super().__init__(*args)
+        super().__init__(*args, **kwargs)
         self._attr_name = f"Schedule slot {self._slot_num} power"
         self._attr_native_min_value = -power_limit
         self._attr_native_max_value = power_limit
@@ -232,9 +244,9 @@ class ScheduleSlotDaysEntity(_ScheduleSlotEntity, SelectEntity):
 
     _attr_options = DAY_OPTIONS
 
-    def __init__(self, *args: Any) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Initialize the days select."""
-        super().__init__(*args)
+        super().__init__(*args, **kwargs)
         self._attr_name = f"Schedule slot {self._slot_num} days"
 
     @property
@@ -259,6 +271,7 @@ def _build_slot_entities(
     device_mac: str,
     slot_nums: list[int],
     power_limit: int = POWER_MAX,
+    device_model: str | None = None,
 ) -> list[Entity]:
     """Create all entities for the given slot numbers."""
     entities: list[Entity] = []
@@ -266,11 +279,11 @@ def _build_slot_entities(
         base = (store, api, device_mac, slot_num)
         entities.extend(
             [
-                ScheduleSlotSwitchEntity(*base, "enable"),
-                ScheduleSlotTimeEntity(*base, "start", field="start_time"),
-                ScheduleSlotTimeEntity(*base, "end", field="end_time"),
-                ScheduleSlotPowerEntity(*base, "power", power_limit=power_limit),
-                ScheduleSlotDaysEntity(*base, "days"),
+                ScheduleSlotSwitchEntity(*base, "enable", device_model=device_model),
+                ScheduleSlotTimeEntity(*base, "start", field="start_time", device_model=device_model),
+                ScheduleSlotTimeEntity(*base, "end", field="end_time", device_model=device_model),
+                ScheduleSlotPowerEntity(*base, "power", power_limit=power_limit, device_model=device_model),
+                ScheduleSlotDaysEntity(*base, "days", device_model=device_model),
             ]
         )
     return entities
@@ -303,7 +316,9 @@ async def async_setup_slot_entities_for_device(
         if new_nums:
             created.update(new_nums)
             async_add_entities(
-                _build_slot_entities(store, api, device_mac, new_nums, power_limit)
+                _build_slot_entities(
+                    store, api, device_mac, new_nums, power_limit, device_model
+                )
             )
 
     @callback

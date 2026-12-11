@@ -1,7 +1,6 @@
 """Operating mode helpers shared by the select platform and services."""
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
@@ -9,14 +8,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
-    MAX_RETRIES,
     MODE_AI,
     MODE_AUTO,
     MODE_MANUAL,
     MODE_UPS,
-    RETRY_DELAY,
 )
-from .schedule import async_apply_manual_schedule, get_schedule_store
+from .schedule import async_apply_manual_schedule, format_failed_slots, get_schedule_store
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,32 +63,23 @@ async def _activate_manual_mode(
             "app are left untouched."
         )
 
-    last_failed: list[int] = []
-    for attempt in range(1, MAX_RETRIES + 1):
-        last_failed = await async_apply_manual_schedule(api, schedule)
-        if not last_failed:
-            update_cached_mode(
-                {
-                    "mode": MODE_MANUAL,
-                    "manual_cfg": [dict(slot) for slot in schedule],
-                }
-            )
-            _LOGGER.info(
-                "Successfully activated Manual mode for %s with stored schedule",
-                device_mac,
-            )
-            return
-
-        _LOGGER.warning(
-            "Device %s rejected schedule slots %s (attempt %d/%d)",
-            device_mac,
-            last_failed,
-            attempt,
-            MAX_RETRIES,
+    # async_apply_manual_schedule retries unanswered slots itself, so one
+    # call here is enough (a nested retry loop only multiplied the wait).
+    failed = await async_apply_manual_schedule(api, schedule)
+    if not failed:
+        update_cached_mode(
+            {
+                "mode": MODE_MANUAL,
+                "manual_cfg": [dict(slot) for slot in schedule],
+            }
         )
-        if attempt < MAX_RETRIES:
-            await asyncio.sleep(RETRY_DELAY)
+        _LOGGER.info(
+            "Successfully activated Manual mode for %s with stored schedule",
+            device_mac,
+        )
+        return
 
     raise HomeAssistantError(
-        f"Failed to apply manual schedule for device {device_mac}; rejected slots: {last_failed}"
+        f"Failed to apply manual schedule for device {device_mac}: "
+        f"{format_failed_slots(failed)}"
     )

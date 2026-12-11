@@ -802,11 +802,24 @@ class MarstekUDPClient:
             max_attempts=max_attempts,
         )
 
-    async def set_es_mode(self, config: dict) -> bool:
-        """Set energy system operating mode."""
+    async def set_es_mode(
+        self,
+        config: dict,
+        *,
+        timeout: int | None = None,
+        max_attempts: int | None = None,
+    ) -> bool:
+        """Set energy system operating mode.
+
+        Schedule writes pass short timeout/max_attempts values: the device
+        either answers within a second or is in one of its silent stretches,
+        and callers do their own retry pacing.
+        """
         result = await self.send_command(
             METHOD_ES_SET_MODE,
-            {"id": 0, "config": config}
+            {"id": 0, "config": config},
+            timeout=timeout,
+            max_attempts=max_attempts,
         )
 
         if result and result.get("set_result"):

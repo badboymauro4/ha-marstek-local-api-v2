@@ -25,7 +25,11 @@ from .const import (
     WEEKDAY_MAP,
 )
 from .coordinator import MarstekDataUpdateCoordinator, MarstekMultiDeviceCoordinator
-from .schedule import async_apply_manual_schedule, get_schedule_store
+from .schedule import (
+    async_apply_manual_schedule,
+    format_failed_slots,
+    get_schedule_store,
+)
 from .schedule_entities import power_limit_for_model
 
 _LOGGER = logging.getLogger(__name__)
@@ -316,10 +320,15 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         schedule = await get_schedule_store(hass).async_update(store_mac, [manual_cfg])
 
         try:
-            failed_slots = await async_apply_manual_schedule(device_coordinator.api, schedule)
+            failed_slots = await async_apply_manual_schedule(
+                device_coordinator.api,
+                schedule,
+                device_coordinator.device_model,
+            )
             if failed_slots:
                 raise HomeAssistantError(
-                    f"Device rejected schedule configuration for slot(s) {failed_slots}"
+                    "Device rejected schedule configuration: "
+                    f"{format_failed_slots(failed_slots)}"
                 )
             _LOGGER.info(
                 "Successfully set manual schedule %d for %s",
@@ -380,7 +389,9 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
         try:
             failed_slots = await async_apply_manual_schedule(
-                device_coordinator.api, stored_schedule
+                device_coordinator.api,
+                stored_schedule,
+                device_coordinator.device_model,
             )
         except Exception as err:
             _LOGGER.error("Error setting manual schedules: %s", err)
@@ -401,7 +412,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
         if failed_slots:
             raise HomeAssistantError(
-                f"Failed to set schedules for slots: {failed_slots}"
+                "Failed to set schedules: " f"{format_failed_slots(failed_slots)}"
             )
 
         _LOGGER.info("Successfully set all %d schedules", len(schedules))
@@ -437,7 +448,9 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
         try:
             failed_slots = await async_apply_manual_schedule(
-                device_coordinator.api, cleared_slots
+                device_coordinator.api,
+                cleared_slots,
+                device_coordinator.device_model,
             )
         except Exception as err:
             _LOGGER.error("Error clearing manual schedules: %s", err)
@@ -460,7 +473,8 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
         if failed_slots:
             raise HomeAssistantError(
-                f"Failed to clear schedules for slots: {failed_slots}"
+                "Failed to clear schedules: "
+                f"{format_failed_slots(failed_slots)}"
             )
 
         _LOGGER.info("Successfully cleared all manual schedules")
