@@ -13,7 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.const import Platform
 
-from .button import _activate_manual_mode, _mode_state_from_config
+from .modes import _activate_manual_mode, _mode_state_from_config
 from .const import (
     DATA_COORDINATOR,
     DOMAIN,
